@@ -68,7 +68,9 @@ sink = "dev@internal.example.com"   # all outbound email is redirected here
 ```
 
 Without an `[integrations.frappe_webhooks]` section, all webhook delivery is
-blocked. Add one when you need webhooks to fire in staging:
+blocked. Likewise, without an `[integrations.frappe_email_incoming]` section
+(kind `"email"`, operation `"receive"`, the mail host in `allowed_hosts`), no
+Email Account can pull mail. Add one when you need webhooks to fire in staging:
 
 ```toml
 [integrations.frappe_webhooks]
@@ -196,7 +198,8 @@ site outside a Frappe request.
 | Outbound path | Intercepted? |
 |---------------|:------------:|
 | `frappe.sendmail()` → Email Queue | ✅ |
-| Frappe Webhook DocType delivery → Webhook Request Log | ✅ |
+| Frappe Webhook DocType delivery (checked before the request: `before_job` for queued delivery, `Webhook.execute_for_doc` override; Webhook Request Log hook as a second line) | ✅ |
+| Email Account incoming mail (IMAP, POP3, Frappe Mail): `get_incoming_server` and `receive` overrides, integration `frappe_email_incoming` | ✅ |
 | ERPNext Slack Webhook URL | ❌ (planned) |
 | ERPNext payment gateways (Stripe, Razorpay, …) | ❌ (planned) |
 | ERPNext shipping carriers (FedEx, UPS, …) | ❌ (planned) |
