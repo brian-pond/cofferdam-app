@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from cofferdam import loads_policy
@@ -153,3 +154,77 @@ def test_empty_url_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
     doc = _webhook_doc("")
     with pytest.raises(Exception, match="cofferdam:"):
         before_insert_webhook_request_log(doc)
+
+
+# ---------------------------------------------------------------------------
+# Pre-send checks: Frappe sends before inserting the request log
+# ---------------------------------------------------------------------------
+
+from cofferdam_app.webhooks import before_job, check_webhook_delivery  # noqa: E402
+
+_ENQUEUE = "frappe.integrations.doctype.webhook.webhook.enqueue_webhook"
+
+
+class _Row(dict[str, Any]):
+    """Stands in for a Webhook document or Frappe's cached webhook row (both have .get)."""
+
+
+def _webhook(url: str, method: str = "POST") -> _Row:
+    return _Row(name="WH-1", request_url=url, request_method=method, is_dynamic_url=0)
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, toml: str | None) -> None:
+    policy = _policy(toml) if toml is not None else None
+    monkeypatch.setattr("cofferdam_app.webhooks.get_policy", lambda _site: policy)
+
+
+def _job(url: str) -> dict[str, Any]:
+    return {"doc": object(), "webhook": _webhook(url)}
+
+
+def test_before_job_blocks_disallowed_webhook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queued enqueue_webhook job is refused before the request when not permitted."""
+    _use(monkeypatch, _STAGING_NO_WEBHOOKS)
+    with pytest.raises(Exception, match="cofferdam:"):
+        before_job(method=_ENQUEUE, kwargs=_job("https://hooks.example.com/x"))
+
+
+def test_before_job_allows_permitted_webhook(monkeypatch: pytest.MonkeyPatch) -> None:
+    _use(monkeypatch, _STAGING_WEBHOOKS_ALLOWED)
+    before_job(method=_ENQUEUE, kwargs=_job("https://hooks.example.com/x"))
+
+
+def test_before_job_ignores_other_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    _use(monkeypatch, None)
+    before_job(method="frappe.email.queue.flush", kwargs={}, transaction_type="job")  # no raise
+
+
+def test_webhook_method_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Webhook's own request method is checked, not a fixed POST."""
+    _use(monkeypatch, _STAGING_WEBHOOKS_ALLOWED)
+    with pytest.raises(Exception, match="cofferdam:"):
+        check_webhook_delivery(object(), _webhook("https://hooks.example.com/x", method="PUT"))
+
+
+def test_cached_row_loads_the_webhook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Frappe enqueues a cached row with only the name; the document is loaded for its URL."""
+    import frappe
+
+    _use(monkeypatch, _STAGING_WEBHOOKS_ALLOWED)
+    loaded = _webhook("https://evil.example.net/x")
+    monkeypatch.setattr(frappe, "get_doc", lambda _dt, _name: loaded)
+    with pytest.raises(Exception, match="cofferdam:"):
+        check_webhook_delivery(object(), _Row(name="WH-1"))
+
+
+def test_unrenderable_url_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dynamic URL that cannot be rendered is blocked (fail closed)."""
+    import frappe
+
+    _use(monkeypatch, _STAGING_WEBHOOKS_ALLOWED)
+    broken = MagicMock(side_effect=ValueError("bad template"))
+    monkeypatch.setattr(frappe, "render_template", broken)
+    row = _webhook("https://{{ doc.x }}/")
+    row["is_dynamic_url"] = 1
+    with pytest.raises(Exception, match="cofferdam:"):
+        check_webhook_delivery(object(), row)

@@ -21,3 +21,12 @@ doc_events = {
         "before_insert": "cofferdam_app.webhooks.before_insert_webhook_request_log",
     },
 }
+
+# Pre-send checks: Frappe delivers a webhook before writing its request log,
+# and pulls mail without any outbound hook (see webhooks.py, incoming_mail.py).
+before_job = ["cofferdam_app.webhooks.before_job"]
+
+override_doctype_class = {
+    "Email Account": "cofferdam_app.overrides.CofferdamEmailAccount",
+    "Webhook": "cofferdam_app.overrides.CofferdamWebhook",
+}
